@@ -1,2 +1,2 @@
 branch: capture
-commit: d587997
+commit: 77cc2c2

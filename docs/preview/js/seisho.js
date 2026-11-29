@@ -16,25 +16,38 @@ function squash(t) {
 }
 
 /* ---------- OpenAI ---------- */
-async function openaiChunk(blob, { key, model }) {
+export const OPENAI_DIARIZE = 'gpt-4o-transcribe-diarize';
+async function openaiChunk(blob, { key, model, diarize }) {
+  if (diarize) model = OPENAI_DIARIZE;   // 話者を分けるときは、話者分け用のモデルを使う
   const fd = new FormData();
   const ext = /ogg/.test(blob.type) ? 'ogg' : /mp4/.test(blob.type) ? 'm4a' : 'webm';
   fd.append('file', new File([blob], `audio.${ext}`, { type: blob.type || 'audio/webm' }));
   fd.append('model', model);
   fd.append('language', 'ja');
-  fd.append('response_format', model === 'whisper-1' ? 'verbose_json' : 'json');
+  if (diarize) { fd.append('response_format', 'diarized_json'); fd.append('chunking_strategy', 'auto'); }
+  else fd.append('response_format', model === 'whisper-1' ? 'verbose_json' : 'json');
   const res = await fetch('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: fd });
   if (!res.ok) throw new Error(`OpenAI：${res.status} ${(await res.text()).slice(0, 200)}`);
   const j = await res.json();
+  if (diarize && Array.isArray(j.segments) && j.segments.length) {
+    // 話者の記号（A・B…）を、出てきた順に「話者1・話者2…」にする
+    const names = {};
+    return j.segments.map((s) => {
+      const k = String(s.speaker ?? ''); if (k && !names[k]) names[k] = `話者${Object.keys(names).length + 1}`;
+      return { t: s.start || 0, text: (names[k] ? `${names[k]}：` : '') + String(s.text || '').trim() };
+    });
+  }
   if (Array.isArray(j.segments) && j.segments.length) return j.segments.map((s) => ({ t: s.start || 0, text: String(s.text || '').trim() }));
   return { text: j.text || '' };
 }
 
 /* ---------- Gemini ---------- */
 const b64 = (buf) => { let s = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
-async function geminiChunk(blob, { key, model }) {
+async function geminiChunk(blob, { key, model, diarize }) {
   const prompt = 'この日本語の音声を、聞こえたとおりに文字起こししてください。要約や言い換えはしないでください。'
-    + '話の区切りごとに改行し、各行の先頭に、音声の始まりからの時刻を [mm:ss] の形で付けてください。文字起こし以外は何も書かないでください。';
+    + '話の区切りごとに改行し、各行の先頭に、音声の始まりからの時刻を [mm:ss] の形で付けてください。'
+    + (diarize ? '声のちがいで話している人を見分け、時刻のあとに「話者1：」「話者2：」のように話者を付けてください。同じ人には同じ番号を付け、話す人が変わったら行を変えてください。' : '')
+    + '文字起こし以外は何も書かないでください。';
   const body = { contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: (blob.type || 'audio/webm').split(';')[0], data: b64(await blob.arrayBuffer()) } }] }] };
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body),
@@ -55,7 +68,7 @@ function spread(text, sec) {
 
 /**
  * chunks：[{ id, startAt, endAt, blob() }] 録音の区切り（古い順）
- * opts：{ engine, model, key, onState(text), signal }
+ * opts：{ engine, model, key, diarize（話者を分ける）, onState(text), signal }
  */
 export async function seisho(chunks, opts) {
   const { engine, onState, signal } = opts;
