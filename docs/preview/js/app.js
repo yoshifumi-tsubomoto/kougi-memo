@@ -5,7 +5,7 @@ import { startHost, randomLinkId, phoneUrl, qrSvg } from './link.js';
 import { parseTranscript } from './transcript.js';
 import { seisho, summarize, OPENAI_MODELS, GEMINI_DEFAULT, OPENAI_SUM_DEFAULT, CLAUDE_DEFAULT } from './seisho.js';
 
-export const APP_VERSION = '1.1.0 試験4fbdc54';
+export const APP_VERSION = '1.1.1 試験d587997';
 
 /* ============================== 設定 ============================== */
 const TEST = new URLSearchParams(location.search).has('test');   // 自動確認用：区切りを短くする
@@ -746,14 +746,16 @@ function tick() {
 setInterval(() => { if (S.lec && S.tab === 'vLive') tick(); }, 1000);
 
 /* セッションの上限：決めた時間がたったら、セッションを自動で終了する（終了し忘れて録音が続くのを防ぐ） */
-const sessLimitMin = () => { const v = ls('sessLimit'); return v === null || v === undefined ? 240 : +v; };
+// 選べるのは1〜8時間。前の版で「上限なし」（0）を選んでいた人は、いちばん長い8時間にする
+const LIMITS = [60, 120, 180, 240, 360, 480];
+const sessLimitMin = () => { const v = ls('sessLimit'); if (v === null || v === undefined) return 240; return LIMITS.includes(+v) ? +v : 480; };
 const limitLabel = (m) => (m % 60 ? `${m}分` : `${m / 60}時間`);
 const LIMIT = { sid: '', warned: {} };
 // 自動テスト用（手元のサーバーで開いたときだけ）：セッションの始まりを前にずらす
 if (['localhost', '127.0.0.1'].includes(location.hostname)) window.__kougiTest = { ageSession(ms) { const s = openSession(); if (s) s.start -= ms; } };
 setInterval(() => {
   const s = openSession(), lim = sessLimitMin();
-  if (!s || !recording() || !lim) return;
+  if (!s || !recording()) return;
   if (LIMIT.sid !== s.id) Object.assign(LIMIT, { sid: s.id, warned: {} });
   const left = lim * 60000 - (Date.now() - s.start);
   if (left <= 0) {
@@ -1418,7 +1420,7 @@ document.addEventListener('change', async (e) => {
   if (e.target.name === 'sumEngine') { ls('sumEngine', e.target.value); renderEngineOpts(); if (S.tab === 'vSum') renderSummary(); return; }
   if (e.target.id === 'openaiModel') { ls(e.target.id, e.target.value); return; }
   if (e.target.name === 'look') { setLook(e.target.value); return; }
-  if (e.target.id === 'sessLimit') { ls('sessLimit', +e.target.value); toast(+e.target.value ? `セッションは ${limitLabel(+e.target.value)} で自動で終了します` : 'セッションの上限をなしにしました'); return; }
+  if (e.target.id === 'sessLimit') { ls('sessLimit', +e.target.value); toast(`セッションは ${limitLabel(+e.target.value)} で自動で終了します`); return; }
   if (e.target.id === 'audioIn') { ls('audioIn', e.target.value || null); toast(recording() ? '次のセッションから、この音声の入力を使います' : 'この音声の入力を使います'); return; }
   if (e.target.id === 'autoShot') { Screen.setAuto(e.target.checked); if (e.target.checked) toast('スライドが変わったら自動で撮ります'); return; }
   const sn = e.target.closest('[data-sname]');
