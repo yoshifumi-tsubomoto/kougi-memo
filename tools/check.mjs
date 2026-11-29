@@ -288,6 +288,12 @@ await step('セッションの上限を設定でき、上限になると自動�
   await p.evaluate(() => window.__kougiTest && window.__kougiTest.ageSession(61 * 60000));
   await p.waitForSelector('[data-act="end"]', { state: 'detached', timeout: 12000 });
   if (!(await p.textContent('#toast')).includes('上限')) throw new Error('止まったことが知らされない');
+  // 前の版の「上限なし」（0）は、8時間として扱う。選択肢にも「上限なし」はない
+  await p.evaluate(() => localStorage.setItem('kougi.sessLimit', '0'));
+  await p.click('#settingsBtn');
+  await p.waitForFunction(() => document.querySelector('#sessLimit').value === '480', null, { timeout: 3000 }).catch(() => { throw new Error('上限なしが8時間にならない'); });
+  if (await p.$('#sessLimit option[value="0"]')) throw new Error('「上限なし」が残っている');
+  await p.click('#settings [data-close]');
   await p.evaluate(() => localStorage.removeItem('kougi.sessLimit'));
 });
 await step('アプリにする方法を案内できる', async () => {
