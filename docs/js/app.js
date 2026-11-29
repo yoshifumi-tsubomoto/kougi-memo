@@ -5,7 +5,7 @@ import { startHost, randomLinkId, phoneUrl, qrSvg } from './link.js';
 import { parseTranscript } from './transcript.js';
 import { seisho, summarize, OPENAI_MODELS, GEMINI_DEFAULT, OPENAI_SUM_DEFAULT, CLAUDE_DEFAULT } from './seisho.js';
 
-export const APP_VERSION = '1.1.1';
+export const APP_VERSION = '1.2.0';
 
 /* ============================== 設定 ============================== */
 const TEST = new URLSearchParams(location.search).has('test');   // 自動確認用：区切りを短くする
@@ -916,6 +916,29 @@ function renderSummary() {
   }
   $('#sumWrap').innerHTML = html;
 }
+// 清書に付いた話者の名前（「話者1：」「講師：」など、行の頭の「〇〇：」）を、出てきた順に集める
+const SPK = /^([^：:\s]{1,12})[：:]/;
+function speakersOf(sid) {
+  const out = [];
+  for (const t of S.transcript) if (t.source === 'hq' && t.sessionId === sid) { const m = SPK.exec(t.text); if (m && !out.includes(m[1])) out.push(m[1]); }
+  return out.length >= 1 && S.transcript.filter((t) => t.source === 'hq' && t.sessionId === sid && SPK.test(t.text)).length >= 2 ? out : [];
+}
+async function nameSpeakers(sid) {
+  const map = {};
+  for (const k of speakersOf(sid)) {
+    const v = prompt(`「${k}」の名前（例：講師、質問者、司会）。そのままでよければ空のまま OK`, '');
+    if (v === null) return;
+    if (v.trim() && v.trim() !== k) map[k] = v.trim().replace(/[：:]/g, '');
+  }
+  if (!Object.keys(map).length) return;
+  const rows = S.transcript.filter((t) => t.source === 'hq' && t.sessionId === sid).map((t) => {
+    const m = SPK.exec(t.text); return { at: t.at, audioId: t.audioId, text: m && map[m[1]] ? map[m[1]] + '：' + t.text.slice(m[0].length) : t.text };
+  });
+  const saved = await store.replaceTranscript(S.lec.id, sid, 'hq', rows);
+  S.transcript = S.transcript.filter((t) => !(t.source === 'hq' && t.sessionId === sid)).concat(saved).sort((a, b) => a.at - b.at);
+  await markChanged(); renderSummary();
+  toast('話者に名前を付けました');
+}
 function seishoRow(s, au) {
   const hq = (S.lec.hq || {})[s.id], has = S.transcript.some((t) => t.source === 'hq' && t.sessionId === s.id);
   const engine = seiEngine();
@@ -925,6 +948,7 @@ function seishoRow(s, au) {
   return `<div class="sumrow seisho">
     ${au.length ? `<button class="btn" type="button" data-act="seisho" data-sid="${esc(s.id)}">✨ ${has ? '清書をやり直す' : '清書する'}${how}</button>` : ''}
     ${has ? `<span class="small">✓ 清書済み${hq ? `（${new Date(hq.at).toLocaleDateString('ja-JP')} ${hm(hq.at)}・${ENGINE_NAME[hq.engine] || ''}）` : ''}</span>` : au.length ? '<span class="small muted">録音を、ていねいに文字にし直します</span>' : ''}
+    ${has && speakersOf(s.id).length ? `<button class="btn" type="button" data-act="name-speakers" data-sid="${esc(s.id)}">話者に名前を付ける（${speakersOf(s.id).join('・')}）</button>` : ''}
     ${has && au.length ? `<span class="sp"></span><button class="btn ghost danger" type="button" data-act="delaudio-hq" data-sid="${esc(s.id)}">清書が済んだ録音を消す（${mb(au.reduce((n, a) => n + (a.bytes || 0), 0))}）</button>` : ''}
   </div>`;
 }
@@ -1140,6 +1164,8 @@ function renderEngineOpts() {
   if (used.has('claude')) parts.push(`${keyField('claudeKey', 'Claude', 'sk-ant-…')}
     <label class="small">要約のモデル <input id="claudeModel" value="${esc(ls('claudeModel') || CLAUDE_DEFAULT)}" style="width:14em"></label>
     <p class="small muted">Claude は要約だけに使えます（音声の文字起こしはできません）。キーは Claude Console（platform.claude.com）で作ります。</p>`);
+  if (se !== 'none') parts.unshift(`<label class="small"><input type="checkbox" id="diarize" ${ls('diarize') ? 'checked' : ''}> 清書のときに、話者を分ける（「話者1：」「話者2：」と付ける）</label>
+    <p class="small muted">声のちがいで AI が話している人を分けます。名前は、清書のあとで「話者に名前を付ける」で付けます。約10分の区切りごとに分けるので、区切りがちがうと同じ人でも番号が変わることがあります。${se === 'openai' ? '話者を分けるときは、清書のモデルの代わりに gpt-4o-transcribe-diarize を使います。' : ''}</p>`);
   box.innerHTML = parts.join('') + (parts.length ? '<p class="small muted">キーはこのブラウザの中にだけ保存します。方法を切り替えても、入れたキーは消えずに残ります。共用のPCでは入れないでください。</p>' : '');
   $('#sumEngines').innerHTML = SUM_ENGINES.map((x) => `<label><input type="radio" name="sumEngine" value="${x.k}" ${me === x.k ? 'checked' : ''}><span>${x.label}<small>${x.note}</small></span></label>`).join('');
 }
@@ -1183,6 +1209,7 @@ async function runSeisho(sid, { ask = true, label = '' } = {}) {
   if (ask && !confirm(`${ENGINE_NAME[engine]} に、このセッションの録音（${mb(au.reduce((n, a) => n + a.bytes, 0))}）を送って清書します。よろしいですか？`)) return;
   const opts = engine === 'openai' ? { key: ls('openaiKey'), model: ls('openaiModel') || 'whisper-1' }
       : { key: ls('geminiKey'), model: ls('geminiModel') || GEMINI_DEFAULT };
+  opts.diarize = !!ls('diarize');
   SEI = { sid, ctrl: new AbortController(), state: '準備しています…' };
   const show = (t) => { t = label + t; SEI.state = t; const el = document.querySelector(`[data-seistate="${sid}"]`); if (el) el.textContent = t; };
   renderSummary(); keepAwake();
@@ -1419,6 +1446,7 @@ document.addEventListener('change', async (e) => {
   if (e.target.name === 'engine') { ls('engine', e.target.value); renderEngineOpts(); if (S.tab === 'vSum') renderSummary(); return; }
   if (e.target.name === 'sumEngine') { ls('sumEngine', e.target.value); renderEngineOpts(); if (S.tab === 'vSum') renderSummary(); return; }
   if (e.target.id === 'openaiModel') { ls(e.target.id, e.target.value); return; }
+  if (e.target.id === 'diarize') { ls('diarize', e.target.checked); return; }
   if (e.target.name === 'look') { setLook(e.target.value); return; }
   if (e.target.id === 'sessLimit') { ls('sessLimit', +e.target.value); toast(`セッションは ${limitLabel(+e.target.value)} で自動で終了します`); return; }
   if (e.target.id === 'audioIn') { ls('audioIn', e.target.value || null); toast(recording() ? '次のセッションから、この音声の入力を使います' : 'この音声の入力を使います'); return; }
@@ -1458,6 +1486,7 @@ document.addEventListener('click', async (e) => {
     }
     case 'autosum': makeSummary(sid, { btn: b }); break;
     case 'seisho-all': seishoAll(); break;
+    case 'name-speakers': nameSpeakers(sid); break;
     case 'sum-all': summaryAll(); break;
     case 'batch-stop': BATCH.stop = true; if (SEI) SEI.ctrl.abort(); break;
     case 'sumwait-stop': BATCH.sumWait = false; renderSummary(); toast('要約の予約をやめました'); break;

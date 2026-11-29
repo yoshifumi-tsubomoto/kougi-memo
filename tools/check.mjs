@@ -202,6 +202,27 @@ await step('清書（OpenAI）で録音を文字にし直し、清書が済ん�
   await p.unroute('https://api.openai.com/v1/audio/transcriptions');
   await p.evaluate(() => { localStorage.removeItem('kougi.engine'); localStorage.removeItem('kougi.openaiKey'); });
 });
+await step('清書のときに話者を分け、話者に名前を付けられる（OpenAI）', async () => {
+  let form = null;
+  await p.route('https://api.openai.com/v1/audio/transcriptions', (r) => {
+    form = r.request().postData() || '';
+    r.fulfill({ contentType: 'application/json', body: JSON.stringify({ text: 'x', segments: [{ speaker: 'A', start: 0, end: 2, text: 'はじめます。' }, { speaker: 'B', start: 2, end: 4, text: '質問です。' }, { speaker: 'A', start: 4, end: 6, text: 'どうぞ。' }] }) });
+  });
+  await p.evaluate(() => { localStorage.setItem('kougi.engine', '"openai"'); localStorage.setItem('kougi.openaiKey', '"sk-test"'); localStorage.setItem('kougi.diarize', 'true'); localStorage.setItem('kougi.sumEngine', '"copy"'); });
+  await p.click('[data-tab="vLive"]'); await p.click('[data-act="start"]'); await p.waitForTimeout(2500); await p.click('[data-act="end"]');
+  await p.waitForTimeout(800); await p.click('[data-tab="vSum"]');
+  const accept = (d) => d.accept(); p.on('dialog', accept);
+  await p.locator('[data-act="seisho"]').last().click();
+  await p.waitForSelector('[data-act="name-speakers"]:has-text("話者1・話者2")', { timeout: 15000 });
+  p.off('dialog', accept);
+  if (!form.includes('gpt-4o-transcribe-diarize') || !form.includes('diarized_json')) throw new Error('話者分けのモデルで送っていない');
+  const names = ['講師', '質問者']; const ans = (d) => d.accept(names.shift() || ''); p.on('dialog', ans);
+  await p.locator('[data-act="name-speakers"]').last().click();
+  await p.waitForSelector('[data-act="name-speakers"]:has-text("講師・質問者")', { timeout: 5000 });
+  p.off('dialog', ans);
+  await p.unroute('https://api.openai.com/v1/audio/transcriptions');
+  await p.evaluate(() => ['engine', 'openaiKey', 'diarize', 'sumEngine'].forEach((k) => localStorage.removeItem('kougi.' + k)));
+});
 await step('要約の方法で Claude を選び、清書しなくても要約を作れる', async () => {
   let body = null;
   await p.route('https://api.anthropic.com/v1/messages', (r) => { body = r.request().postDataJSON(); r.fulfill({ contentType: 'application/json', body: JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: '## 要旨\nClaude の要約です' }] }) }); });
