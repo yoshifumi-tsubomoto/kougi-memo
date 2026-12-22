@@ -196,6 +196,9 @@ await step('清書（OpenAI）で録音を文字にし直し、清書が済ん�
   if (!sumByTime) throw new Error('清書のあとに要約が作られない');
   if (await p.$('[data-act="seisho-all"]')) throw new Error('まとめて清書したあとも、まだのセッションが残る');
   if (await p.$('[data-act="sum-all"]')) throw new Error('まとめて要約したあとも、まだのセッションが残る');
+  // 講義全体の要約
+  await p.click('[data-act="whole-auto"]');
+  await p.waitForFunction(() => (document.querySelector('#wholeSum') || {}).value && document.querySelector('#wholeSum').value.includes('清書の試験の要約'), null, { timeout: 10000 });
   p.off('dialog', accept);
   if ((await p.locator('textarea[data-sum]').last().inputValue()).includes('**')) throw new Error('要約に記号が残る');
   await p.unroute('https://api.openai.com/v1/chat/completions');

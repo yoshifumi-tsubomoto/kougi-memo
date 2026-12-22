@@ -951,6 +951,7 @@ function renderSummary() {
       <button class="btn ghost danger" type="button" data-act="dellec">この講義を削除</button>
     </div>
     ${batchRow()}
+    ${wholeSummaryBlock()}
     ${exportNote()}</div>`;
   if (!ss.length) html += '<p class="empty">まだセッションがありません。「記録」でセッションを開始してください。</p>';
   for (const s of ss) {
@@ -1026,6 +1027,31 @@ function exportNote() {
 }
 // AIが付けがちな Markdown の記号（**太字**・# 見出し・* 箇条書き）を、読みやすい形に直す
 const cleanSummary = (t) => String(t).replace(/\*\*(.+?)\*\*/g, '$1').replace(/__(.+?)__/g, '$1').replace(/^#{1,6}\s*/gm, '').replace(/^\s*[*-]\s+/gm, '・').trim();
+// 講義全体の要約を頼む文：セッションごとの要約があればそれも渡し、文字起こしとメモを全部つける
+function buildWholePrompt(chars) {
+  const L = S.lec, ss = sessions();
+  const out = [
+    `次は「${L.title || '（無題）'}」（講師：${L.speaker || '不明'}）の講義全体の記録です。${ss.length}つのセッションに分かれています。`,
+    '文字起こしは自動認識のため、誤字や聞き間違いを含みます。文脈から正しく補って読んでください。',
+    '',
+    `【お願い】講義全体を、日本語で${chars}字程度に要約してください。`,
+    '・最初に講義全体の要旨、続けて重要なポイントを箇条書き',
+    '・セッションをまたいだ流れ（何から始まり、どう展開し、何で終わったか）がわかるように',
+    '・聞き手のメモの【要点】【疑問・質問】【TODO】は優先して反映',
+    '・文字起こしにない内容は付け足さない',
+    '・** や # などの記号（Markdown）は使わず、普通の文章で書く。箇条書きは「・」を使う',
+    '',
+  ];
+  for (const s of ss) {
+    const tx = sessionText(s), sum = ((L.summaries || {})[s.id] || {}).text;
+    const memos = S.memos.filter((m) => m.sessionId === s.id && m.type !== 'photo');
+    out.push(`■■ ${s.name}${range(s)}`);
+    if (sum) out.push('■ このセッションの要約', sum.trim());
+    if (memos.length) out.push('■ 聞き手のメモ', ...memos.map((m) => `${hm(m.at)} ${TAGS[m.type] ? '【' + TAGS[m.type] + '】' : ''}${m.text}`));
+    out.push(`■ 文字起こし（${tx.kind}）`, ...tx.lines.map((t) => `${hm(t.at)} ${lineText(t)}`), '');
+  }
+  return out.join('\n');
+}
 function buildPrompt(s, chars) {
   const tx = sessionText(s);
   const memos = S.memos.filter((m) => m.sessionId === s.id && m.type !== 'photo');
@@ -1057,6 +1083,7 @@ const range = (s) => (s.start ? `（${hm(s.start)}〜${s.end ? hm(s.end) : ''}�
 
 function toMarkdown() {
   const L = S.lec, out = [`# ${L.title || '無題の講義'}`, '', `- 講師：${L.speaker || ''}`, `- 日付：${L.date || ''}`, `- 会場：${L.venue || ''}`, ''];
+  if (L.wholeSummary && L.wholeSummary.text) out.push('## 講義全体の要約', '', L.wholeSummary.text.trim(), '');
   for (const s of exportGroups()) {
     out.push(`## ${s.name}${range(s)}`, '');
     const sum = (L.summaries || {})[s.id]; if (sum && sum.text) out.push('### 要約', '', sum.text.trim(), '');
@@ -1090,6 +1117,7 @@ async function printView(btn) {
   toast('印刷画面を準備しています…');
   const L = S.lec;
   let body = `<h1>${esc(L.title || '無題の講義')}</h1><p class="meta">講師：${esc(L.speaker)}　日付：${esc(L.date)}　会場：${esc(L.venue)}</p>`;
+  if (L.wholeSummary && L.wholeSummary.text) body += `<h2>講義全体の要約</h2><div class="pre">${esc(L.wholeSummary.text)}</div>`;
   for (const s of exportGroups()) {
     body += `<h2>${esc(s.name)}${range(s)}</h2>`;
     const sum = (L.summaries || {})[s.id]; if (sum && sum.text) body += `<h3>要約</h3><div class="pre">${esc(sum.text)}</div>`;
@@ -1324,6 +1352,38 @@ async function makeSummary(sid, { ask = true, btn = null } = {}) {
     if (btn) { btn.disabled = false; btn.textContent = label; }
     return false;
   }
+}
+
+/* 講義全体の要約 */
+async function makeWholeSummary(btn) {
+  const engine = sumEngine(); if (engine === 'copy') return;
+  const chars = +$('#wholeChars').value || 800;
+  if ($('#wholeSum').value.trim() && !confirm('いま欄にある講義全体の要約を、新しく作った要約に置きかえます。よろしいですか？')) return;
+  if (!confirm(`講義全体の文字起こし・メモ・セッションごとの要約を ${ENGINE_NAME[engine]} に送って、講義全体の要約を作ります。よろしいですか？`)) return;
+  const label = btn.textContent; btn.disabled = true; btn.textContent = '講義全体の要約を作っています…';
+  try {
+    const opts = engine === 'openai' ? { key: ls('openaiKey'), model: ls('openaiSumModel') || OPENAI_SUM_DEFAULT }
+      : engine === 'claude' ? { key: ls('claudeKey'), model: ls('claudeModel') || CLAUDE_DEFAULT }
+        : { key: ls('geminiKey'), model: ls('geminiModel') || GEMINI_DEFAULT };
+    const text = cleanSummary(await summarize(buildWholePrompt(chars), { engine, ...opts }));
+    if (!text) throw new Error('要約が返ってきませんでした');
+    await saveLecture({ wholeSummary: { text, chars, savedAt: Date.now(), by: engine } });
+    await markChanged(); renderSummary(); toast('講義全体の要約を作って保存しました');
+  } catch (e) { toast('講義全体の要約を作れませんでした：' + errMsg(e), 8000); btn.disabled = false; btn.textContent = label; }
+}
+function wholeSummaryBlock() {
+  if (!sessions().length) return '';
+  const w = S.lec.wholeSummary || {}, me = sumEngine();
+  return `<div class="whole">
+    <h4>講義全体の要約</h4>
+    <div class="sumrow">
+      <label>文字数 <input type="number" min="100" step="100" value="${w.chars || 800}" id="wholeChars"> 字</label>
+      ${me !== 'copy' ? `<button class="btn primary" type="button" data-act="whole-auto">✨ 講義全体の要約を作る（${ENGINE_NAME[me]}）</button>` : ''}
+      <button class="btn ${me !== 'copy' ? '' : 'primary'}" type="button" data-act="whole-copy">全体の要約用にコピー</button>
+    </div>
+    <textarea id="wholeSum" placeholder="ここに講義全体の要約を貼り付け（自分で書いてもかまいません）">${esc(w.text || '')}</textarea>
+    <div class="sumrow"><button class="btn" type="button" data-act="whole-save">全体の要約を保存</button><span class="small muted">${w.savedAt ? '保存：' + hm(w.savedAt) : ''}</span></div>
+  </div>`;
 }
 
 /* すべてのセッションをまとめて清書・要約する（まだのものだけ、順番に） */
@@ -1563,6 +1623,9 @@ document.addEventListener('click', async (e) => {
     case 'autosum': makeSummary(sid, { btn: b }); break;
     case 'seisho-all': seishoAll(); break;
     case 'name-speakers': nameSpeakers(sid); break;
+    case 'whole-auto': makeWholeSummary(b); break;
+    case 'whole-copy': toast((await copyText(buildWholePrompt(+$('#wholeChars').value || 800))) ? 'コピーしました。AIに貼り付けてください' : 'コピーできませんでした'); break;
+    case 'whole-save': { const text = cleanSummary($('#wholeSum').value); $('#wholeSum').value = text; await saveLecture({ wholeSummary: { text, chars: +$('#wholeChars').value || 800, savedAt: Date.now() } }); await markChanged(); renderSummary(); toast('講義全体の要約を保存しました'); break; }
     case 'sum-all': summaryAll(); break;
     case 'batch-stop': BATCH.stop = true; if (SEI) SEI.ctrl.abort(); break;
     case 'sumwait-stop': BATCH.sumWait = false; renderSummary(); toast('要約の予約をやめました'); break;
