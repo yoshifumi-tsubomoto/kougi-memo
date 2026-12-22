@@ -278,9 +278,11 @@ const Gain = {
 /* ============================== 音の大きさのゲージ ==============================
  * 入ってくる音の大きさを、動く棒で見せる。小さすぎると文字起こしが聞き取れない */
 function meter() {
-  let ctx = null, raf = 0, el = null, lv = 0, quietSince = 0, loudAt = 0;
+  let ctx = null, raf = 0, el = null, lv = 0, quietSince = 0, loudAt = 0, startAt = 0, deadSince = 0;
   return {
     get loudAt() { return loudAt; },   // 最後に、話し声くらいの大きさの音が入った時刻
+    get startAt() { return startAt; },   // ゲージを動かし始めた時刻
+    get deadFor() { return deadSince ? Date.now() - deadSince : 0; },   // 音がまったく来ていない（ほぼ0）時間
     start(stream, box) {
       this.stop();
       const t = stream && stream.getAudioTracks()[0]; if (!t || !box) return;
@@ -288,7 +290,7 @@ function meter() {
       ctx = new AudioContext();
       const an = ctx.createAnalyser(); an.fftSize = 1024;
       ctx.createMediaStreamSource(new MediaStream([t])).connect(an);
-      const buf = new Float32Array(an.fftSize); quietSince = Date.now();
+      const buf = new Float32Array(an.fftSize); quietSince = Date.now(); startAt = Date.now(); loudAt = 0; deadSince = 0;
       const loop = () => {
         an.getFloatTimeDomainData(buf);
         let p = 0; for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i]); if (v > p) p = v; }
@@ -297,6 +299,7 @@ function meter() {
         lv = pct > lv ? pct : lv * 0.9 + pct * 0.1;            // 上がるのは速く、下がるのはゆっくり
         if (pct > 25) quietSince = Date.now();
         if (pct > 45) loudAt = Date.now();
+        if (p < 1e-4) { if (!deadSince) deadSince = Date.now(); } else deadSince = 0;
         const quiet = Date.now() - quietSince > 8000;
         el.firstElementChild.style.width = lv.toFixed(0) + '%';
         el.className = 'lvl' + (db > -3 ? ' clip' : db > -12 ? ' hot' : '') + (quiet ? ' quiet' : '');
@@ -305,7 +308,7 @@ function meter() {
       };
       loop();
     },
-    stop() { cancelAnimationFrame(raf); raf = 0; try { ctx && ctx.close(); } catch { /* 閉じている */ } ctx = null; if (el) { el.firstElementChild.style.width = '0%'; el.hidden = true; } },
+    stop() { startAt = 0; deadSince = 0; cancelAnimationFrame(raf); raf = 0; try { ctx && ctx.close(); } catch { /* 閉じている */ } ctx = null; if (el) { el.firstElementChild.style.width = '0%'; el.hidden = true; } },
   };
 }
 const recMeter = meter(), testMeter = meter();
@@ -745,6 +748,19 @@ function tick() {
   $('#sTot').textContent = ss.length ? `全体 ${dur(((s ? Date.now() : ss[ss.length - 1].end || Date.now()) - ss[0].start) / 1000)}` : '';
 }
 setInterval(() => { if (S.lec && S.tab === 'vLive') tick(); }, 1000);
+
+/* マイクから音が届いていないときの知らせ。
+ * ・音がまったく来ない（ほぼ0）が8秒続いた：マイクのミュートや、入力の設定のことが多い
+ * ・録音を始めてから30秒、声らしい大きさの音が一度も来ない：マイクが遠い・別のマイクを聞いている など */
+setInterval(() => {
+  const bar = $('#micQuiet'); if (!bar) return;
+  if (!Rec.active || !recMeter.startAt) { bar.hidden = true; return; }
+  const dead = recMeter.deadFor > 8000, never = !recMeter.loudAt && Date.now() - recMeter.startAt > 30000;
+  if (dead || never) {
+    $('#micQuietT').textContent = dead ? '🎤 マイクから音がまったく届いていません（録音も無音です）' : '🎤 録音を始めてから30秒、声が届いていません';
+    bar.hidden = false;
+  } else bar.hidden = true;
+}, 2000);
 
 /* セッションの上限：決めた時間がたったら、セッションを自動で終了する（終了し忘れて録音が続くのを防ぐ） */
 // 選べるのは1〜8時間。前の版で「上限なし」（0）を選んでいた人は、いちばん長い8時間にする
@@ -1403,6 +1419,7 @@ $('#newBtn').addEventListener('click', newLecture);
 $('#newBtn2').addEventListener('click', newLecture);
 $('#lecSel').addEventListener('change', (e) => { if (e.target.value === '__manage') { e.target.value = S.lec ? S.lec.id : ''; openLecList(); return; } openLecture(e.target.value); });
 $('#lecListBtn').addEventListener('click', openLecList);
+$('#micSettings').addEventListener('click', openSettings);
 // 「音声」の点を押すと、音声認識を手で開き直す（文字起こしが止まったとき用）
 function redoSpeech() {
   if (!Live.running) { toast('音声認識を開き直せるのは、セッション中だけです'); return; }
@@ -1530,6 +1547,7 @@ document.addEventListener('click', async (e) => {
     case 'spk-edit': editSpeakers(false); break;
     case 'spk-fix': fixLineSpeaker(b.dataset.key); break;
     case 'redo-speech': redoSpeech(); break;
+    case 'mic-help': $('#micHelp').hidden = !$('#micHelp').hidden; break;
     case 'lm-open': $('#lecModal').hidden = true; if (!S.lec || S.lec.id !== b.dataset.lid) { await openLecture(b.dataset.lid); $('#lecSel').value = b.dataset.lid; } break;
     case 'lm-rename': lmRename(b.dataset.lid); break;
     case 'lm-del': lmDelete(b.dataset.lid); break;

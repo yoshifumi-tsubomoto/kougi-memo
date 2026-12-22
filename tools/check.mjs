@@ -336,6 +336,21 @@ await step('話者のボタンで、いまから話す人を決めると、文�
   await p.waitForSelector('#tList .tline:has-text("話者のテストです") .spk:has-text("司会")');
   await p.click('[data-act="spk-set"][data-name=""]');
 });
+await step('マイクから音がまったく来ないと、確かめ方の知らせが出る', async () => {
+  const m = await ctx.newPage();
+  // マイクを、音の出ない入力にすりかえる
+  await m.addInitScript(() => { navigator.mediaDevices.getUserMedia = async () => { const ac = new AudioContext(); return ac.createMediaStreamDestination().stream; }; });
+  await m.goto(base + '?test=1');
+  await m.click('#newBtn').catch(() => m.click('#newBtn2'));
+  await m.waitForSelector('[data-act="start"]');
+  await m.click('[data-act="start"]');
+  await m.waitForSelector('#micQuiet:not([hidden])', { timeout: 20000 });
+  if (!(await m.textContent('#micQuietT')).includes('まったく')) throw new Error('知らせの文がちがう');
+  await m.click('[data-act="mic-help"]');
+  if (!(await m.isVisible('#micHelp'))) throw new Error('確かめ方が開かない');
+  await m.click('[data-act="end"]');
+  await m.close();
+});
 await step('アプリにする方法を案内できる', async () => {
   await p.click('#installBtn');
   await p.waitForSelector('#installModal:not([hidden]) .step.here');
