@@ -114,6 +114,14 @@ export async function importTranscript(lectureId, rows, replaceSessionId, update
   });
 }
 
+// 文字起こしの1行を直す（話者を付け直すときなど）
+export async function updateTranscript(key, patch) {
+  return tx(['transcript'], 'readwrite', async (t) => {
+    const st = t.objectStore('transcript'); const r = await done(st.get(key));
+    if (!r) return null; Object.assign(r, patch); st.put(r); return r;
+  });
+}
+
 // あるセッションの、ある種類（清書 'hq' など）の文字起こしを、まるごと入れかえる
 export async function replaceTranscript(lectureId, sessionId, source, rows) {
   return tx(['transcript'], 'readwrite', async (t) => {

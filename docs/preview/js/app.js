@@ -5,7 +5,7 @@ import { startHost, randomLinkId, phoneUrl, qrSvg } from './link.js';
 import { parseTranscript } from './transcript.js';
 import { seisho, summarize, OPENAI_MODELS, GEMINI_DEFAULT, OPENAI_SUM_DEFAULT, CLAUDE_DEFAULT } from './seisho.js';
 
-export const APP_VERSION = '1.2.0 試験77cc2c2';
+export const APP_VERSION = '1.3.0 試験b70c945';
 
 /* ============================== 設定 ============================== */
 const TEST = new URLSearchParams(location.search).has('test');   // 自動確認用：区切りを短くする
@@ -719,12 +719,13 @@ async function imageUrl(imageId) {
 function setInd(k, cls, text) { $('#d' + k).className = 'dot' + (cls ? ' ' + cls : ''); $('#t' + k).textContent = text; $('#d' + k).parentElement.title = text; }
 function render(full) {
   const has = !!S.lec;
+  if (!has) $('#spkBar').hidden = true;
   $('#welcome').hidden = has; $('#metaBox').hidden = !has; $('#renameBtn').hidden = !has; $('#lecListBtn').hidden = !S.list.length; $('#linkBtn').hidden = !has; $('#focusBtn').hidden = !has; $('#tabs').hidden = !has; $('#ctrl').hidden = !has || S.tab !== 'vLive';
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('on', has && v.id === S.tab));
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === S.tab));
   if (!has) return;
   if (full) { $('#fTitle').value = S.lec.title || ''; $('#fSpeaker').value = S.lec.speaker || ''; $('#fDate').value = S.lec.date || ''; $('#fVenue').value = S.lec.venue || ''; }
-  renderCtrl(); renderTranscript(); renderFeed(true); renderTypes();
+  renderCtrl(); renderTranscript(); renderFeed(true); renderTypes(); renderSpeakers();
   if (S.tab === 'vSum') renderSummary();
 }
 function renderCtrl() {
@@ -769,7 +770,54 @@ setInterval(() => {
   }
 }, 5000);
 
-const tlineHtml = (t) => `<div class="tline${t.source === 'import' ? ' imp' : ''}"${t.source === 'import' ? ' title="貼り付けて取り込んだ文字"' : ''}><span class="tm">${hms(t.at)}</span><span class="tx">${esc(t.text)}</span></div>`;
+/* ============================== 話者（手で切り替える） ==============================
+ * 話す人が変わったら、上の話者のボタンを押す。押した時刻からあとの文字起こしに、その名前を付ける。
+ * 行ごとに付け直すこともできる（行の名前を押す）。名前は書き出し・要約にも入る */
+const DEFAULT_SPEAKERS = ['講師', '質問者'];
+const speakerList = () => (S.lec && S.lec.speakers) || DEFAULT_SPEAKERS;
+const speakerLog = () => (S.lec && S.lec.speakerLog) || [];
+// その時刻に、ボタンで選ばれていた話者（なければ ''）
+function speakerAtTime(at) { let n = ''; for (const e of speakerLog()) { if (e.at <= at) n = e.name; else break; } return n; }
+const SPK_HEAD = /^([^：:\s]{1,12})[：:]/;
+// 行の話者：行ごとに直した名前 ＞（清書の話者分けで付いた名前は本文の頭にあるので付けない）＞ ボタンで選んだ話者
+function speakerOf(t) { if (t.speaker !== undefined) return t.speaker || ''; if (t.source === 'hq' && SPK_HEAD.test(t.text)) return ''; return speakerAtTime(t.at); }
+const lineText = (t) => { const n = speakerOf(t); return n ? `${n}：${t.text}` : t.text; };
+function currentSpeaker() { const log = speakerLog(); return log.length ? log[log.length - 1].name : ''; }
+function renderSpeakers() {
+  const bar = $('#spkBar'); if (!bar) return;
+  bar.hidden = !S.lec;
+  if (!S.lec) return;
+  const cur = currentSpeaker();
+  $('#spkChips').innerHTML = [['', 'なし'], ...speakerList().map((n) => [n, n])].map(([v, l], i) =>
+    `<button class="chip${cur === v ? ' on' : ''}" type="button" data-act="spk-set" data-name="${esc(v)}" title="${i ? `いまから「${esc(l)}」が話している（数字キー ${i}）` : '話者を付けない（数字キー 0）'}">${esc(l)}</button>`).join('');
+}
+async function setSpeaker(name) {
+  if (!S.lec) return;
+  if (currentSpeaker() === name) return;
+  const log = [...speakerLog(), { at: Date.now(), name }];
+  S.lec = await store.updateLecture(S.lec.id, { speakerLog: log, changedAt: Date.now() });
+  renderSpeakers();
+  toast(name ? `いまから「${name}」の発言として記録します` : '話者を付けずに記録します', 1800);
+}
+async function editSpeakers(add) {
+  const now = speakerList();
+  const v = add ? prompt('足す話者の名前（例：司会、パネリストA）', '') : prompt('話者の名前を「、」で区切って入れてください', now.join('、'));
+  if (v === null) return;
+  const list = add ? [...now, v.trim()] : v.split(/[、,，\s]+/);
+  const clean = [...new Set(list.map((x) => x.trim().replace(/[：:]/g, '')).filter(Boolean))].slice(0, 9);
+  S.lec = await store.updateLecture(S.lec.id, { speakers: clean.length ? clean : DEFAULT_SPEAKERS });
+  renderSpeakers();
+}
+// 行の話者を付け直す
+async function fixLineSpeaker(key) {
+  const t = S.transcript.find((x) => String(x.key) === String(key)); if (!t) return;
+  const v = prompt(`この行の話者（候補：${speakerList().join('・')}）。空にすると話者なし`, speakerOf(t));
+  if (v === null) return;
+  const name = v.trim().replace(/[：:]/g, '');
+  await store.updateTranscript(t.key, { speaker: name });
+  t.speaker = name; renderTranscript(); if (S.tab === 'vSum') renderSummary(); markChanged();
+}
+const tlineHtml = (t) => { const n = speakerOf(t); return `<div class="tline${t.source === 'import' ? ' imp' : ''}"${t.source === 'import' ? ' title="貼り付けて取り込んだ文字"' : ''}><span class="tm">${hms(t.at)}</span><span class="tx">${t.key !== undefined ? `<button class="spk${n ? '' : ' none'}" type="button" data-act="spk-fix" data-key="${esc(t.key)}" title="押すと、この行の話者を付け直せます">${n ? esc(n) : '＋'}</button>` : ''}${esc(t.text)}</span></div>`; };
 function renderTranscript() {
   const list = $('#tList');
   const live = S.transcript.filter((t) => t.source !== 'hq');
@@ -979,7 +1027,7 @@ function buildPrompt(s, chars) {
     ...(memos.length ? memos.map((m) => `${hm(m.at)} ${TAGS[m.type] ? '【' + TAGS[m.type] + '】' : ''}${m.text}`) : ['（なし）']),
     '',
     `■ 文字起こし（${tx.kind}）`,
-    ...tx.lines.map((t) => `${hm(t.at)} ${t.text}`),
+    ...tx.lines.map((t) => `${hm(t.at)} ${lineText(t)}`),
   ].join('\n');
 }
 /** 書き出し用：セッションに加えて、セッションの外で書いたメモ・文字起こしもまとめる */
@@ -999,7 +1047,7 @@ function toMarkdown() {
     const ms = S.memos.filter((m) => inGroup(s, m));
     if (ms.length) { out.push('### メモ・写真', ''); ms.forEach((m) => out.push(`- ${hm(m.at)} ${TAGS[m.type] ? '【' + TAGS[m.type] + '】' : ''}${m.text.replace(/\n/g, ' ')}`)); out.push(''); }
     const tx = s.outside ? { kind: '速報', lines: S.transcript.filter((t) => inGroup(s, t)) } : sessionText(s);
-    if (tx.lines.length) { out.push(`### 文字起こし（${tx.kind}）`, ''); tx.lines.forEach((t) => out.push(`${hms(t.at)}　${t.text}  `)); out.push(''); }
+    if (tx.lines.length) { out.push(`### 文字起こし（${tx.kind}）`, ''); tx.lines.forEach((t) => out.push(`${hms(t.at)}　${lineText(t)}  `)); out.push(''); }
   }
   return out.join('\n');
 }
@@ -1040,7 +1088,7 @@ async function printView(btn) {
       memoHtml += '</div>';
     }
     const tx = s.outside ? { kind: '速報', lines: S.transcript.filter((t) => inGroup(s, t)) } : sessionText(s);
-    if (tx.lines.length) txHtml = `<h3>文字起こし（${tx.kind}）</h3>` + tx.lines.map((t) => `<p class="t"><span>${hm(t.at)}</span>${esc(t.text)}</p>`).join('');
+    if (tx.lines.length) txHtml = `<h3>文字起こし（${tx.kind}）</h3>` + tx.lines.map((t) => `<p class="t"><span>${hm(t.at)}</span>${esc(lineText(t))}</p>`).join('');
     // 縦に並べる：メモ→文字起こし。横に並べる：左に文字起こし、右にメモ
     if (memoHtml || txHtml) body += `<div class="cols"><div class="col-tx">${txHtml}</div><div class="col-memo">${memoHtml}</div></div>`;
   }
@@ -1430,6 +1478,12 @@ $('#inGain').addEventListener('input', (e) => { const db = +e.target.value; ls('
 $('#linkBtn').addEventListener('click', openLink);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelectorAll('.modal:not([hidden])').forEach((m) => (m.hidden = true)); });
 document.addEventListener('keydown', (e) => { if (e.altKey && (e.key === 's' || e.key === 'S') && Screen.stream) { e.preventDefault(); Screen.shot(false); } });
+// 数字キー（文字を打つ欄の外で）：0＝話者なし、1〜9＝話者のボタン
+document.addEventListener('keydown', (e) => {
+  if (e.altKey || e.ctrlKey || e.metaKey || !S.lec || !/^[0-9]$/.test(e.key)) return;
+  const el = document.activeElement; if (el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) return;
+  if (!document.querySelectorAll('.modal:not([hidden])').length) { const n = +e.key; if (n === 0) setSpeaker(''); else if (speakerList()[n - 1]) setSpeaker(speakerList()[n - 1]); }
+});
 document.addEventListener('keydown', (e) => { if (e.altKey && /^[1-5]$/.test(e.key) && S.lec) { e.preventDefault(); S.type = TYPES[+e.key - 1].k; renderTypes(); } });
 document.addEventListener('paste', (e) => {
   const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
@@ -1471,6 +1525,10 @@ document.addEventListener('click', async (e) => {
     case 'next': nextSession(); break;
     case 'end': endSession(); break;
     case 'old-ai': deleteOldAI(); break;
+    case 'spk-set': setSpeaker(b.dataset.name); break;
+    case 'spk-add': editSpeakers(true); break;
+    case 'spk-edit': editSpeakers(false); break;
+    case 'spk-fix': fixLineSpeaker(b.dataset.key); break;
     case 'redo-speech': redoSpeech(); break;
     case 'lm-open': $('#lecModal').hidden = true; if (!S.lec || S.lec.id !== b.dataset.lid) { await openLecture(b.dataset.lid); $('#lecSel').value = b.dataset.lid; } break;
     case 'lm-rename': lmRename(b.dataset.lid); break;
