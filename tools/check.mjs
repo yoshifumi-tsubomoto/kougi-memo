@@ -290,6 +290,7 @@ await step('前の版で保存した設定を、新しい名前（kougi.）へ�
   if (moved[1] !== '"after"') throw new Error('新しい名前に写らない：' + moved);
   if (moved[0] === null) throw new Error('前の版のための元の設定まで消えている');
   await p.click('#pasteModal [data-close]');
+  await p.evaluate(() => { localStorage.removeItem('pasteOrder'); localStorage.removeItem('kougi.pasteOrder'); });
 });
 await step('「音声」の点を押すと、音声認識を開き直せる（セッション中だけ）', async () => {
   await p.click('[data-tab="vLive"]');
@@ -316,6 +317,24 @@ await step('セッションの上限を設定でき、上限になると自動�
   if (await p.$('#sessLimit option[value="0"]')) throw new Error('「上限なし」が残っている');
   await p.click('#settings [data-close]');
   await p.evaluate(() => localStorage.removeItem('kougi.sessLimit'));
+});
+await step('話者のボタンで、いまから話す人を決めると、文字起こしと書き出しに名前が付く', async () => {
+  await p.click('[data-tab="vLive"]');
+  await p.waitForSelector('#spkBar:not([hidden]) [data-act="spk-set"][data-name="講師"]');
+  await p.click('[data-act="spk-set"][data-name="講師"]');
+  await p.waitForSelector('[data-act="spk-set"][data-name="講師"].on');
+  // 取り込みで行を足して、その行に「講師」が付くか（ボタンを押したあとの時刻にする）
+  const t = new Date(Date.now() + 60000); const hhmmss = [t.getHours(), t.getMinutes(), t.getSeconds()].map((x) => String(x).padStart(2, '0')).join(':');
+  await p.click('[data-act="paste"]'); await p.fill('#pasteBase', hhmmss); await p.selectOption('#pasteOrder', 'auto'); await p.fill('#pasteText', '0:00\n話者のテストです'); await p.click('[data-act="paste-ok"]');
+  await p.waitForSelector('#tList .tline:has-text("話者のテストです") .spk:has-text("講師")');
+  // 数字キーで切り替え（2＝質問者）
+  await p.locator('#tList').click(); await p.keyboard.press('2');
+  await p.waitForSelector('[data-act="spk-set"][data-name="質問者"].on');
+  // 行の話者を付け直す
+  p.once('dialog', (d) => d.accept('司会'));
+  await p.locator('#tList .tline:has-text("話者のテストです") .spk').click();
+  await p.waitForSelector('#tList .tline:has-text("話者のテストです") .spk:has-text("司会")');
+  await p.click('[data-act="spk-set"][data-name=""]');
 });
 await step('アプリにする方法を案内できる', async () => {
   await p.click('#installBtn');
