@@ -5,7 +5,7 @@ import { startHost, randomLinkId, phoneUrl, qrSvg } from './link.js';
 import { parseTranscript } from './transcript.js';
 import { seisho, summarize, OPENAI_MODELS, GEMINI_DEFAULT, OPENAI_SUM_DEFAULT, CLAUDE_DEFAULT } from './seisho.js';
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.3.0';
 
 /* ============================== 設定 ============================== */
 const TEST = new URLSearchParams(location.search).has('test');   // 自動確認用：区切りを短くする
@@ -278,9 +278,11 @@ const Gain = {
 /* ============================== 音の大きさのゲージ ==============================
  * 入ってくる音の大きさを、動く棒で見せる。小さすぎると文字起こしが聞き取れない */
 function meter() {
-  let ctx = null, raf = 0, el = null, lv = 0, quietSince = 0, loudAt = 0;
+  let ctx = null, raf = 0, el = null, lv = 0, quietSince = 0, loudAt = 0, startAt = 0, deadSince = 0;
   return {
     get loudAt() { return loudAt; },   // 最後に、話し声くらいの大きさの音が入った時刻
+    get startAt() { return startAt; },   // ゲージを動かし始めた時刻
+    get deadFor() { return deadSince ? Date.now() - deadSince : 0; },   // 音がまったく来ていない（ほぼ0）時間
     start(stream, box) {
       this.stop();
       const t = stream && stream.getAudioTracks()[0]; if (!t || !box) return;
@@ -288,7 +290,7 @@ function meter() {
       ctx = new AudioContext();
       const an = ctx.createAnalyser(); an.fftSize = 1024;
       ctx.createMediaStreamSource(new MediaStream([t])).connect(an);
-      const buf = new Float32Array(an.fftSize); quietSince = Date.now();
+      const buf = new Float32Array(an.fftSize); quietSince = Date.now(); startAt = Date.now(); loudAt = 0; deadSince = 0;
       const loop = () => {
         an.getFloatTimeDomainData(buf);
         let p = 0; for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i]); if (v > p) p = v; }
@@ -297,6 +299,7 @@ function meter() {
         lv = pct > lv ? pct : lv * 0.9 + pct * 0.1;            // 上がるのは速く、下がるのはゆっくり
         if (pct > 25) quietSince = Date.now();
         if (pct > 45) loudAt = Date.now();
+        if (p < 1e-4) { if (!deadSince) deadSince = Date.now(); } else deadSince = 0;
         const quiet = Date.now() - quietSince > 8000;
         el.firstElementChild.style.width = lv.toFixed(0) + '%';
         el.className = 'lvl' + (db > -3 ? ' clip' : db > -12 ? ' hot' : '') + (quiet ? ' quiet' : '');
@@ -305,7 +308,7 @@ function meter() {
       };
       loop();
     },
-    stop() { cancelAnimationFrame(raf); raf = 0; try { ctx && ctx.close(); } catch { /* 閉じている */ } ctx = null; if (el) { el.firstElementChild.style.width = '0%'; el.hidden = true; } },
+    stop() { startAt = 0; deadSince = 0; cancelAnimationFrame(raf); raf = 0; try { ctx && ctx.close(); } catch { /* 閉じている */ } ctx = null; if (el) { el.firstElementChild.style.width = '0%'; el.hidden = true; } },
   };
 }
 const recMeter = meter(), testMeter = meter();
@@ -719,12 +722,13 @@ async function imageUrl(imageId) {
 function setInd(k, cls, text) { $('#d' + k).className = 'dot' + (cls ? ' ' + cls : ''); $('#t' + k).textContent = text; $('#d' + k).parentElement.title = text; }
 function render(full) {
   const has = !!S.lec;
+  if (!has) $('#spkBar').hidden = true;
   $('#welcome').hidden = has; $('#metaBox').hidden = !has; $('#renameBtn').hidden = !has; $('#lecListBtn').hidden = !S.list.length; $('#linkBtn').hidden = !has; $('#focusBtn').hidden = !has; $('#tabs').hidden = !has; $('#ctrl').hidden = !has || S.tab !== 'vLive';
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('on', has && v.id === S.tab));
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === S.tab));
   if (!has) return;
   if (full) { $('#fTitle').value = S.lec.title || ''; $('#fSpeaker').value = S.lec.speaker || ''; $('#fDate').value = S.lec.date || ''; $('#fVenue').value = S.lec.venue || ''; }
-  renderCtrl(); renderTranscript(); renderFeed(true); renderTypes();
+  renderCtrl(); renderTranscript(); renderFeed(true); renderTypes(); renderSpeakers();
   if (S.tab === 'vSum') renderSummary();
 }
 function renderCtrl() {
@@ -745,15 +749,30 @@ function tick() {
 }
 setInterval(() => { if (S.lec && S.tab === 'vLive') tick(); }, 1000);
 
+/* マイクから音が届いていないときの知らせ。
+ * ・音がまったく来ない（ほぼ0）が8秒続いた：マイクのミュートや、入力の設定のことが多い
+ * ・録音を始めてから30秒、声らしい大きさの音が一度も来ない：マイクが遠い・別のマイクを聞いている など */
+setInterval(() => {
+  const bar = $('#micQuiet'); if (!bar) return;
+  if (!Rec.active || !recMeter.startAt) { bar.hidden = true; return; }
+  const dead = recMeter.deadFor > 8000, never = !recMeter.loudAt && Date.now() - recMeter.startAt > 30000;
+  if (dead || never) {
+    $('#micQuietT').textContent = dead ? '🎤 マイクから音がまったく届いていません（録音も無音です）' : '🎤 録音を始めてから30秒、声が届いていません';
+    bar.hidden = false;
+  } else bar.hidden = true;
+}, 2000);
+
 /* セッションの上限：決めた時間がたったら、セッションを自動で終了する（終了し忘れて録音が続くのを防ぐ） */
-const sessLimitMin = () => { const v = ls('sessLimit'); return v === null || v === undefined ? 240 : +v; };
+// 選べるのは1〜8時間。前の版で「上限なし」（0）を選んでいた人は、いちばん長い8時間にする
+const LIMITS = [60, 120, 180, 240, 360, 480];
+const sessLimitMin = () => { const v = ls('sessLimit'); if (v === null || v === undefined) return 240; return LIMITS.includes(+v) ? +v : 480; };
 const limitLabel = (m) => (m % 60 ? `${m}分` : `${m / 60}時間`);
 const LIMIT = { sid: '', warned: {} };
 // 自動テスト用（手元のサーバーで開いたときだけ）：セッションの始まりを前にずらす
 if (['localhost', '127.0.0.1'].includes(location.hostname)) window.__kougiTest = { ageSession(ms) { const s = openSession(); if (s) s.start -= ms; } };
 setInterval(() => {
   const s = openSession(), lim = sessLimitMin();
-  if (!s || !recording() || !lim) return;
+  if (!s || !recording()) return;
   if (LIMIT.sid !== s.id) Object.assign(LIMIT, { sid: s.id, warned: {} });
   const left = lim * 60000 - (Date.now() - s.start);
   if (left <= 0) {
@@ -767,7 +786,54 @@ setInterval(() => {
   }
 }, 5000);
 
-const tlineHtml = (t) => `<div class="tline${t.source === 'import' ? ' imp' : ''}"${t.source === 'import' ? ' title="貼り付けて取り込んだ文字"' : ''}><span class="tm">${hms(t.at)}</span><span class="tx">${esc(t.text)}</span></div>`;
+/* ============================== 話者（手で切り替える） ==============================
+ * 話す人が変わったら、上の話者のボタンを押す。押した時刻からあとの文字起こしに、その名前を付ける。
+ * 行ごとに付け直すこともできる（行の名前を押す）。名前は書き出し・要約にも入る */
+const DEFAULT_SPEAKERS = ['講師', '質問者'];
+const speakerList = () => (S.lec && S.lec.speakers) || DEFAULT_SPEAKERS;
+const speakerLog = () => (S.lec && S.lec.speakerLog) || [];
+// その時刻に、ボタンで選ばれていた話者（なければ ''）
+function speakerAtTime(at) { let n = ''; for (const e of speakerLog()) { if (e.at <= at) n = e.name; else break; } return n; }
+const SPK_HEAD = /^([^：:\s]{1,12})[：:]/;
+// 行の話者：行ごとに直した名前 ＞（清書の話者分けで付いた名前は本文の頭にあるので付けない）＞ ボタンで選んだ話者
+function speakerOf(t) { if (t.speaker !== undefined) return t.speaker || ''; if (t.source === 'hq' && SPK_HEAD.test(t.text)) return ''; return speakerAtTime(t.at); }
+const lineText = (t) => { const n = speakerOf(t); return n ? `${n}：${t.text}` : t.text; };
+function currentSpeaker() { const log = speakerLog(); return log.length ? log[log.length - 1].name : ''; }
+function renderSpeakers() {
+  const bar = $('#spkBar'); if (!bar) return;
+  bar.hidden = !S.lec;
+  if (!S.lec) return;
+  const cur = currentSpeaker();
+  $('#spkChips').innerHTML = [['', 'なし'], ...speakerList().map((n) => [n, n])].map(([v, l], i) =>
+    `<button class="chip${cur === v ? ' on' : ''}" type="button" data-act="spk-set" data-name="${esc(v)}" title="${i ? `いまから「${esc(l)}」が話している（数字キー ${i}）` : '話者を付けない（数字キー 0）'}">${esc(l)}</button>`).join('');
+}
+async function setSpeaker(name) {
+  if (!S.lec) return;
+  if (currentSpeaker() === name) return;
+  const log = [...speakerLog(), { at: Date.now(), name }];
+  S.lec = await store.updateLecture(S.lec.id, { speakerLog: log, changedAt: Date.now() });
+  renderSpeakers();
+  toast(name ? `いまから「${name}」の発言として記録します` : '話者を付けずに記録します', 1800);
+}
+async function editSpeakers(add) {
+  const now = speakerList();
+  const v = add ? prompt('足す話者の名前（例：司会、パネリストA）', '') : prompt('話者の名前を「、」で区切って入れてください', now.join('、'));
+  if (v === null) return;
+  const list = add ? [...now, v.trim()] : v.split(/[、,，\s]+/);
+  const clean = [...new Set(list.map((x) => x.trim().replace(/[：:]/g, '')).filter(Boolean))].slice(0, 9);
+  S.lec = await store.updateLecture(S.lec.id, { speakers: clean.length ? clean : DEFAULT_SPEAKERS });
+  renderSpeakers();
+}
+// 行の話者を付け直す
+async function fixLineSpeaker(key) {
+  const t = S.transcript.find((x) => String(x.key) === String(key)); if (!t) return;
+  const v = prompt(`この行の話者（候補：${speakerList().join('・')}）。空にすると話者なし`, speakerOf(t));
+  if (v === null) return;
+  const name = v.trim().replace(/[：:]/g, '');
+  await store.updateTranscript(t.key, { speaker: name });
+  t.speaker = name; renderTranscript(); if (S.tab === 'vSum') renderSummary(); markChanged();
+}
+const tlineHtml = (t) => { const n = speakerOf(t); return `<div class="tline${t.source === 'import' ? ' imp' : ''}"${t.source === 'import' ? ' title="貼り付けて取り込んだ文字"' : ''}><span class="tm">${hms(t.at)}</span><span class="tx">${t.key !== undefined ? `<button class="spk${n ? '' : ' none'}" type="button" data-act="spk-fix" data-key="${esc(t.key)}" title="押すと、この行の話者を付け直せます">${n ? esc(n) : '＋'}</button>` : ''}${esc(t.text)}</span></div>`; };
 function renderTranscript() {
   const list = $('#tList');
   const live = S.transcript.filter((t) => t.source !== 'hq');
@@ -885,6 +951,7 @@ function renderSummary() {
       <button class="btn ghost danger" type="button" data-act="dellec">この講義を削除</button>
     </div>
     ${batchRow()}
+    ${wholeSummaryBlock()}
     ${exportNote()}</div>`;
   if (!ss.length) html += '<p class="empty">まだセッションがありません。「記録」でセッションを開始してください。</p>';
   for (const s of ss) {
@@ -914,6 +981,29 @@ function renderSummary() {
   }
   $('#sumWrap').innerHTML = html;
 }
+// 清書に付いた話者の名前（「話者1：」「講師：」など、行の頭の「〇〇：」）を、出てきた順に集める
+const SPK = /^([^：:\s]{1,12})[：:]/;
+function speakersOf(sid) {
+  const out = [];
+  for (const t of S.transcript) if (t.source === 'hq' && t.sessionId === sid) { const m = SPK.exec(t.text); if (m && !out.includes(m[1])) out.push(m[1]); }
+  return out.length >= 1 && S.transcript.filter((t) => t.source === 'hq' && t.sessionId === sid && SPK.test(t.text)).length >= 2 ? out : [];
+}
+async function nameSpeakers(sid) {
+  const map = {};
+  for (const k of speakersOf(sid)) {
+    const v = prompt(`「${k}」の名前（例：講師、質問者、司会）。そのままでよければ空のまま OK`, '');
+    if (v === null) return;
+    if (v.trim() && v.trim() !== k) map[k] = v.trim().replace(/[：:]/g, '');
+  }
+  if (!Object.keys(map).length) return;
+  const rows = S.transcript.filter((t) => t.source === 'hq' && t.sessionId === sid).map((t) => {
+    const m = SPK.exec(t.text); return { at: t.at, audioId: t.audioId, text: m && map[m[1]] ? map[m[1]] + '：' + t.text.slice(m[0].length) : t.text };
+  });
+  const saved = await store.replaceTranscript(S.lec.id, sid, 'hq', rows);
+  S.transcript = S.transcript.filter((t) => !(t.source === 'hq' && t.sessionId === sid)).concat(saved).sort((a, b) => a.at - b.at);
+  await markChanged(); renderSummary();
+  toast('話者に名前を付けました');
+}
 function seishoRow(s, au) {
   const hq = (S.lec.hq || {})[s.id], has = S.transcript.some((t) => t.source === 'hq' && t.sessionId === s.id);
   const engine = seiEngine();
@@ -923,6 +1013,7 @@ function seishoRow(s, au) {
   return `<div class="sumrow seisho">
     ${au.length ? `<button class="btn" type="button" data-act="seisho" data-sid="${esc(s.id)}">✨ ${has ? '清書をやり直す' : '清書する'}${how}</button>` : ''}
     ${has ? `<span class="small">✓ 清書済み${hq ? `（${new Date(hq.at).toLocaleDateString('ja-JP')} ${hm(hq.at)}・${ENGINE_NAME[hq.engine] || ''}）` : ''}</span>` : au.length ? '<span class="small muted">録音を、ていねいに文字にし直します</span>' : ''}
+    ${has && speakersOf(s.id).length ? `<button class="btn" type="button" data-act="name-speakers" data-sid="${esc(s.id)}">話者に名前を付ける（${speakersOf(s.id).join('・')}）</button>` : ''}
     ${has && au.length ? `<span class="sp"></span><button class="btn ghost danger" type="button" data-act="delaudio-hq" data-sid="${esc(s.id)}">清書が済んだ録音を消す（${mb(au.reduce((n, a) => n + (a.bytes || 0), 0))}）</button>` : ''}
   </div>`;
 }
@@ -936,6 +1027,31 @@ function exportNote() {
 }
 // AIが付けがちな Markdown の記号（**太字**・# 見出し・* 箇条書き）を、読みやすい形に直す
 const cleanSummary = (t) => String(t).replace(/\*\*(.+?)\*\*/g, '$1').replace(/__(.+?)__/g, '$1').replace(/^#{1,6}\s*/gm, '').replace(/^\s*[*-]\s+/gm, '・').trim();
+// 講義全体の要約を頼む文：セッションごとの要約があればそれも渡し、文字起こしとメモを全部つける
+function buildWholePrompt(chars) {
+  const L = S.lec, ss = sessions();
+  const out = [
+    `次は「${L.title || '（無題）'}」（講師：${L.speaker || '不明'}）の講義全体の記録です。${ss.length}つのセッションに分かれています。`,
+    '文字起こしは自動認識のため、誤字や聞き間違いを含みます。文脈から正しく補って読んでください。',
+    '',
+    `【お願い】講義全体を、日本語で${chars}字程度に要約してください。`,
+    '・最初に講義全体の要旨、続けて重要なポイントを箇条書き',
+    '・セッションをまたいだ流れ（何から始まり、どう展開し、何で終わったか）がわかるように',
+    '・聞き手のメモの【要点】【疑問・質問】【TODO】は優先して反映',
+    '・文字起こしにない内容は付け足さない',
+    '・** や # などの記号（Markdown）は使わず、普通の文章で書く。箇条書きは「・」を使う',
+    '',
+  ];
+  for (const s of ss) {
+    const tx = sessionText(s), sum = ((L.summaries || {})[s.id] || {}).text;
+    const memos = S.memos.filter((m) => m.sessionId === s.id && m.type !== 'photo');
+    out.push(`■■ ${s.name}${range(s)}`);
+    if (sum) out.push('■ このセッションの要約', sum.trim());
+    if (memos.length) out.push('■ 聞き手のメモ', ...memos.map((m) => `${hm(m.at)} ${TAGS[m.type] ? '【' + TAGS[m.type] + '】' : ''}${m.text}`));
+    out.push(`■ 文字起こし（${tx.kind}）`, ...tx.lines.map((t) => `${hm(t.at)} ${lineText(t)}`), '');
+  }
+  return out.join('\n');
+}
 function buildPrompt(s, chars) {
   const tx = sessionText(s);
   const memos = S.memos.filter((m) => m.sessionId === s.id && m.type !== 'photo');
@@ -953,7 +1069,7 @@ function buildPrompt(s, chars) {
     ...(memos.length ? memos.map((m) => `${hm(m.at)} ${TAGS[m.type] ? '【' + TAGS[m.type] + '】' : ''}${m.text}`) : ['（なし）']),
     '',
     `■ 文字起こし（${tx.kind}）`,
-    ...tx.lines.map((t) => `${hm(t.at)} ${t.text}`),
+    ...tx.lines.map((t) => `${hm(t.at)} ${lineText(t)}`),
   ].join('\n');
 }
 /** 書き出し用：セッションに加えて、セッションの外で書いたメモ・文字起こしもまとめる */
@@ -967,13 +1083,14 @@ const range = (s) => (s.start ? `（${hm(s.start)}〜${s.end ? hm(s.end) : ''}�
 
 function toMarkdown() {
   const L = S.lec, out = [`# ${L.title || '無題の講義'}`, '', `- 講師：${L.speaker || ''}`, `- 日付：${L.date || ''}`, `- 会場：${L.venue || ''}`, ''];
+  if (L.wholeSummary && L.wholeSummary.text) out.push('## 講義全体の要約', '', L.wholeSummary.text.trim(), '');
   for (const s of exportGroups()) {
     out.push(`## ${s.name}${range(s)}`, '');
     const sum = (L.summaries || {})[s.id]; if (sum && sum.text) out.push('### 要約', '', sum.text.trim(), '');
     const ms = S.memos.filter((m) => inGroup(s, m));
     if (ms.length) { out.push('### メモ・写真', ''); ms.forEach((m) => out.push(`- ${hm(m.at)} ${TAGS[m.type] ? '【' + TAGS[m.type] + '】' : ''}${m.text.replace(/\n/g, ' ')}`)); out.push(''); }
     const tx = s.outside ? { kind: '速報', lines: S.transcript.filter((t) => inGroup(s, t)) } : sessionText(s);
-    if (tx.lines.length) { out.push(`### 文字起こし（${tx.kind}）`, ''); tx.lines.forEach((t) => out.push(`${hms(t.at)}　${t.text}  `)); out.push(''); }
+    if (tx.lines.length) { out.push(`### 文字起こし（${tx.kind}）`, ''); tx.lines.forEach((t) => out.push(`${hms(t.at)}　${lineText(t)}  `)); out.push(''); }
   }
   return out.join('\n');
 }
@@ -1000,6 +1117,7 @@ async function printView(btn) {
   toast('印刷画面を準備しています…');
   const L = S.lec;
   let body = `<h1>${esc(L.title || '無題の講義')}</h1><p class="meta">講師：${esc(L.speaker)}　日付：${esc(L.date)}　会場：${esc(L.venue)}</p>`;
+  if (L.wholeSummary && L.wholeSummary.text) body += `<h2>講義全体の要約</h2><div class="pre">${esc(L.wholeSummary.text)}</div>`;
   for (const s of exportGroups()) {
     body += `<h2>${esc(s.name)}${range(s)}</h2>`;
     const sum = (L.summaries || {})[s.id]; if (sum && sum.text) body += `<h3>要約</h3><div class="pre">${esc(sum.text)}</div>`;
@@ -1014,7 +1132,7 @@ async function printView(btn) {
       memoHtml += '</div>';
     }
     const tx = s.outside ? { kind: '速報', lines: S.transcript.filter((t) => inGroup(s, t)) } : sessionText(s);
-    if (tx.lines.length) txHtml = `<h3>文字起こし（${tx.kind}）</h3>` + tx.lines.map((t) => `<p class="t"><span>${hm(t.at)}</span>${esc(t.text)}</p>`).join('');
+    if (tx.lines.length) txHtml = `<h3>文字起こし（${tx.kind}）</h3>` + tx.lines.map((t) => `<p class="t"><span>${hm(t.at)}</span>${esc(lineText(t))}</p>`).join('');
     // 縦に並べる：メモ→文字起こし。横に並べる：左に文字起こし、右にメモ
     if (memoHtml || txHtml) body += `<div class="cols"><div class="col-tx">${txHtml}</div><div class="col-memo">${memoHtml}</div></div>`;
   }
@@ -1138,6 +1256,8 @@ function renderEngineOpts() {
   if (used.has('claude')) parts.push(`${keyField('claudeKey', 'Claude', 'sk-ant-…')}
     <label class="small">要約のモデル <input id="claudeModel" value="${esc(ls('claudeModel') || CLAUDE_DEFAULT)}" style="width:14em"></label>
     <p class="small muted">Claude は要約だけに使えます（音声の文字起こしはできません）。キーは Claude Console（platform.claude.com）で作ります。</p>`);
+  if (se !== 'none') parts.unshift(`<label class="small"><input type="checkbox" id="diarize" ${ls('diarize') ? 'checked' : ''}> 清書のときに、話者を分ける（「話者1：」「話者2：」と付ける）</label>
+    <p class="small muted">声のちがいで AI が話している人を分けます。名前は、清書のあとで「話者に名前を付ける」で付けます。約10分の区切りごとに分けるので、区切りがちがうと同じ人でも番号が変わることがあります。${se === 'openai' ? '話者を分けるときは、清書のモデルの代わりに gpt-4o-transcribe-diarize を使います。' : ''}</p>`);
   box.innerHTML = parts.join('') + (parts.length ? '<p class="small muted">キーはこのブラウザの中にだけ保存します。方法を切り替えても、入れたキーは消えずに残ります。共用のPCでは入れないでください。</p>' : '');
   $('#sumEngines').innerHTML = SUM_ENGINES.map((x) => `<label><input type="radio" name="sumEngine" value="${x.k}" ${me === x.k ? 'checked' : ''}><span>${x.label}<small>${x.note}</small></span></label>`).join('');
 }
@@ -1181,6 +1301,7 @@ async function runSeisho(sid, { ask = true, label = '' } = {}) {
   if (ask && !confirm(`${ENGINE_NAME[engine]} に、このセッションの録音（${mb(au.reduce((n, a) => n + a.bytes, 0))}）を送って清書します。よろしいですか？`)) return;
   const opts = engine === 'openai' ? { key: ls('openaiKey'), model: ls('openaiModel') || 'whisper-1' }
       : { key: ls('geminiKey'), model: ls('geminiModel') || GEMINI_DEFAULT };
+  opts.diarize = !!ls('diarize');
   SEI = { sid, ctrl: new AbortController(), state: '準備しています…' };
   const show = (t) => { t = label + t; SEI.state = t; const el = document.querySelector(`[data-seistate="${sid}"]`); if (el) el.textContent = t; };
   renderSummary(); keepAwake();
@@ -1231,6 +1352,38 @@ async function makeSummary(sid, { ask = true, btn = null } = {}) {
     if (btn) { btn.disabled = false; btn.textContent = label; }
     return false;
   }
+}
+
+/* 講義全体の要約 */
+async function makeWholeSummary(btn) {
+  const engine = sumEngine(); if (engine === 'copy') return;
+  const chars = +$('#wholeChars').value || 800;
+  if ($('#wholeSum').value.trim() && !confirm('いま欄にある講義全体の要約を、新しく作った要約に置きかえます。よろしいですか？')) return;
+  if (!confirm(`講義全体の文字起こし・メモ・セッションごとの要約を ${ENGINE_NAME[engine]} に送って、講義全体の要約を作ります。よろしいですか？`)) return;
+  const label = btn.textContent; btn.disabled = true; btn.textContent = '講義全体の要約を作っています…';
+  try {
+    const opts = engine === 'openai' ? { key: ls('openaiKey'), model: ls('openaiSumModel') || OPENAI_SUM_DEFAULT }
+      : engine === 'claude' ? { key: ls('claudeKey'), model: ls('claudeModel') || CLAUDE_DEFAULT }
+        : { key: ls('geminiKey'), model: ls('geminiModel') || GEMINI_DEFAULT };
+    const text = cleanSummary(await summarize(buildWholePrompt(chars), { engine, ...opts }));
+    if (!text) throw new Error('要約が返ってきませんでした');
+    await saveLecture({ wholeSummary: { text, chars, savedAt: Date.now(), by: engine } });
+    await markChanged(); renderSummary(); toast('講義全体の要約を作って保存しました');
+  } catch (e) { toast('講義全体の要約を作れませんでした：' + errMsg(e), 8000); btn.disabled = false; btn.textContent = label; }
+}
+function wholeSummaryBlock() {
+  if (!sessions().length) return '';
+  const w = S.lec.wholeSummary || {}, me = sumEngine();
+  return `<div class="whole">
+    <h4>講義全体の要約</h4>
+    <div class="sumrow">
+      <label>文字数 <input type="number" min="100" step="100" value="${w.chars || 800}" id="wholeChars"> 字</label>
+      ${me !== 'copy' ? `<button class="btn primary" type="button" data-act="whole-auto">✨ 講義全体の要約を作る（${ENGINE_NAME[me]}）</button>` : ''}
+      <button class="btn ${me !== 'copy' ? '' : 'primary'}" type="button" data-act="whole-copy">全体の要約用にコピー</button>
+    </div>
+    <textarea id="wholeSum" placeholder="ここに講義全体の要約を貼り付け（自分で書いてもかまいません）">${esc(w.text || '')}</textarea>
+    <div class="sumrow"><button class="btn" type="button" data-act="whole-save">全体の要約を保存</button><span class="small muted">${w.savedAt ? '保存：' + hm(w.savedAt) : ''}</span></div>
+  </div>`;
 }
 
 /* すべてのセッションをまとめて清書・要約する（まだのものだけ、順番に） */
@@ -1326,6 +1479,7 @@ $('#newBtn').addEventListener('click', newLecture);
 $('#newBtn2').addEventListener('click', newLecture);
 $('#lecSel').addEventListener('change', (e) => { if (e.target.value === '__manage') { e.target.value = S.lec ? S.lec.id : ''; openLecList(); return; } openLecture(e.target.value); });
 $('#lecListBtn').addEventListener('click', openLecList);
+$('#micSettings').addEventListener('click', openSettings);
 // 「音声」の点を押すと、音声認識を手で開き直す（文字起こしが止まったとき用）
 function redoSpeech() {
   if (!Live.running) { toast('音声認識を開き直せるのは、セッション中だけです'); return; }
@@ -1401,6 +1555,12 @@ $('#inGain').addEventListener('input', (e) => { const db = +e.target.value; ls('
 $('#linkBtn').addEventListener('click', openLink);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelectorAll('.modal:not([hidden])').forEach((m) => (m.hidden = true)); });
 document.addEventListener('keydown', (e) => { if (e.altKey && (e.key === 's' || e.key === 'S') && Screen.stream) { e.preventDefault(); Screen.shot(false); } });
+// 数字キー（文字を打つ欄の外で）：0＝話者なし、1〜9＝話者のボタン
+document.addEventListener('keydown', (e) => {
+  if (e.altKey || e.ctrlKey || e.metaKey || !S.lec || !/^[0-9]$/.test(e.key)) return;
+  const el = document.activeElement; if (el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) return;
+  if (!document.querySelectorAll('.modal:not([hidden])').length) { const n = +e.key; if (n === 0) setSpeaker(''); else if (speakerList()[n - 1]) setSpeaker(speakerList()[n - 1]); }
+});
 document.addEventListener('keydown', (e) => { if (e.altKey && /^[1-5]$/.test(e.key) && S.lec) { e.preventDefault(); S.type = TYPES[+e.key - 1].k; renderTypes(); } });
 document.addEventListener('paste', (e) => {
   const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
@@ -1417,8 +1577,9 @@ document.addEventListener('change', async (e) => {
   if (e.target.name === 'engine') { ls('engine', e.target.value); renderEngineOpts(); if (S.tab === 'vSum') renderSummary(); return; }
   if (e.target.name === 'sumEngine') { ls('sumEngine', e.target.value); renderEngineOpts(); if (S.tab === 'vSum') renderSummary(); return; }
   if (e.target.id === 'openaiModel') { ls(e.target.id, e.target.value); return; }
+  if (e.target.id === 'diarize') { ls('diarize', e.target.checked); return; }
   if (e.target.name === 'look') { setLook(e.target.value); return; }
-  if (e.target.id === 'sessLimit') { ls('sessLimit', +e.target.value); toast(+e.target.value ? `セッションは ${limitLabel(+e.target.value)} で自動で終了します` : 'セッションの上限をなしにしました'); return; }
+  if (e.target.id === 'sessLimit') { ls('sessLimit', +e.target.value); toast(`セッションは ${limitLabel(+e.target.value)} で自動で終了します`); return; }
   if (e.target.id === 'audioIn') { ls('audioIn', e.target.value || null); toast(recording() ? '次のセッションから、この音声の入力を使います' : 'この音声の入力を使います'); return; }
   if (e.target.id === 'autoShot') { Screen.setAuto(e.target.checked); if (e.target.checked) toast('スライドが変わったら自動で撮ります'); return; }
   const sn = e.target.closest('[data-sname]');
@@ -1441,7 +1602,12 @@ document.addEventListener('click', async (e) => {
     case 'next': nextSession(); break;
     case 'end': endSession(); break;
     case 'old-ai': deleteOldAI(); break;
+    case 'spk-set': setSpeaker(b.dataset.name); break;
+    case 'spk-add': editSpeakers(true); break;
+    case 'spk-edit': editSpeakers(false); break;
+    case 'spk-fix': fixLineSpeaker(b.dataset.key); break;
     case 'redo-speech': redoSpeech(); break;
+    case 'mic-help': $('#micHelp').hidden = !$('#micHelp').hidden; break;
     case 'lm-open': $('#lecModal').hidden = true; if (!S.lec || S.lec.id !== b.dataset.lid) { await openLecture(b.dataset.lid); $('#lecSel').value = b.dataset.lid; } break;
     case 'lm-rename': lmRename(b.dataset.lid); break;
     case 'lm-del': lmDelete(b.dataset.lid); break;
@@ -1456,6 +1622,10 @@ document.addEventListener('click', async (e) => {
     }
     case 'autosum': makeSummary(sid, { btn: b }); break;
     case 'seisho-all': seishoAll(); break;
+    case 'name-speakers': nameSpeakers(sid); break;
+    case 'whole-auto': makeWholeSummary(b); break;
+    case 'whole-copy': toast((await copyText(buildWholePrompt(+$('#wholeChars').value || 800))) ? 'コピーしました。AIに貼り付けてください' : 'コピーできませんでした'); break;
+    case 'whole-save': { const text = cleanSummary($('#wholeSum').value); $('#wholeSum').value = text; await saveLecture({ wholeSummary: { text, chars: +$('#wholeChars').value || 800, savedAt: Date.now() } }); await markChanged(); renderSummary(); toast('講義全体の要約を保存しました'); break; }
     case 'sum-all': summaryAll(); break;
     case 'batch-stop': BATCH.stop = true; if (SEI) SEI.ctrl.abort(); break;
     case 'sumwait-stop': BATCH.sumWait = false; renderSummary(); toast('要約の予約をやめました'); break;

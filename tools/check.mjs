@@ -196,11 +196,35 @@ await step('清書（OpenAI）で録音を文字にし直し、清書が済ん�
   if (!sumByTime) throw new Error('清書のあとに要約が作られない');
   if (await p.$('[data-act="seisho-all"]')) throw new Error('まとめて清書したあとも、まだのセッションが残る');
   if (await p.$('[data-act="sum-all"]')) throw new Error('まとめて要約したあとも、まだのセッションが残る');
+  // 講義全体の要約
+  await p.click('[data-act="whole-auto"]');
+  await p.waitForFunction(() => (document.querySelector('#wholeSum') || {}).value && document.querySelector('#wholeSum').value.includes('清書の試験の要約'), null, { timeout: 10000 });
   p.off('dialog', accept);
   if ((await p.locator('textarea[data-sum]').last().inputValue()).includes('**')) throw new Error('要約に記号が残る');
   await p.unroute('https://api.openai.com/v1/chat/completions');
   await p.unroute('https://api.openai.com/v1/audio/transcriptions');
   await p.evaluate(() => { localStorage.removeItem('kougi.engine'); localStorage.removeItem('kougi.openaiKey'); });
+});
+await step('清書のときに話者を分け、話者に名前を付けられる（OpenAI）', async () => {
+  let form = null;
+  await p.route('https://api.openai.com/v1/audio/transcriptions', (r) => {
+    form = r.request().postData() || '';
+    r.fulfill({ contentType: 'application/json', body: JSON.stringify({ text: 'x', segments: [{ speaker: 'A', start: 0, end: 2, text: 'はじめます。' }, { speaker: 'B', start: 2, end: 4, text: '質問です。' }, { speaker: 'A', start: 4, end: 6, text: 'どうぞ。' }] }) });
+  });
+  await p.evaluate(() => { localStorage.setItem('kougi.engine', '"openai"'); localStorage.setItem('kougi.openaiKey', '"sk-test"'); localStorage.setItem('kougi.diarize', 'true'); localStorage.setItem('kougi.sumEngine', '"copy"'); });
+  await p.click('[data-tab="vLive"]'); await p.click('[data-act="start"]'); await p.waitForTimeout(2500); await p.click('[data-act="end"]');
+  await p.waitForTimeout(800); await p.click('[data-tab="vSum"]');
+  const accept = (d) => d.accept(); p.on('dialog', accept);
+  await p.locator('[data-act="seisho"]').last().click();
+  await p.waitForSelector('[data-act="name-speakers"]:has-text("話者1・話者2")', { timeout: 15000 });
+  p.off('dialog', accept);
+  if (!form.includes('gpt-4o-transcribe-diarize') || !form.includes('diarized_json')) throw new Error('話者分けのモデルで送っていない');
+  const names = ['講師', '質問者']; const ans = (d) => d.accept(names.shift() || ''); p.on('dialog', ans);
+  await p.locator('[data-act="name-speakers"]').last().click();
+  await p.waitForSelector('[data-act="name-speakers"]:has-text("講師・質問者")', { timeout: 5000 });
+  p.off('dialog', ans);
+  await p.unroute('https://api.openai.com/v1/audio/transcriptions');
+  await p.evaluate(() => ['engine', 'openaiKey', 'diarize', 'sumEngine'].forEach((k) => localStorage.removeItem('kougi.' + k)));
 });
 await step('要約の方法で Claude を選び、清書しなくても要約を作れる', async () => {
   let body = null;
@@ -269,6 +293,7 @@ await step('前の版で保存した設定を、新しい名前（kougi.）へ�
   if (moved[1] !== '"after"') throw new Error('新しい名前に写らない：' + moved);
   if (moved[0] === null) throw new Error('前の版のための元の設定まで消えている');
   await p.click('#pasteModal [data-close]');
+  await p.evaluate(() => { localStorage.removeItem('pasteOrder'); localStorage.removeItem('kougi.pasteOrder'); });
 });
 await step('「音声」の点を押すと、音声認識を開き直せる（セッション中だけ）', async () => {
   await p.click('[data-tab="vLive"]');
@@ -288,7 +313,46 @@ await step('セッションの上限を設定でき、上限になると自動�
   await p.evaluate(() => window.__kougiTest && window.__kougiTest.ageSession(61 * 60000));
   await p.waitForSelector('[data-act="end"]', { state: 'detached', timeout: 12000 });
   if (!(await p.textContent('#toast')).includes('上限')) throw new Error('止まったことが知らされない');
+  // 前の版の「上限なし」（0）は、8時間として扱う。選択肢にも「上限なし」はない
+  await p.evaluate(() => localStorage.setItem('kougi.sessLimit', '0'));
+  await p.click('#settingsBtn');
+  await p.waitForFunction(() => document.querySelector('#sessLimit').value === '480', null, { timeout: 3000 }).catch(() => { throw new Error('上限なしが8時間にならない'); });
+  if (await p.$('#sessLimit option[value="0"]')) throw new Error('「上限なし」が残っている');
+  await p.click('#settings [data-close]');
   await p.evaluate(() => localStorage.removeItem('kougi.sessLimit'));
+});
+await step('話者のボタンで、いまから話す人を決めると、文字起こしと書き出しに名前が付く', async () => {
+  await p.click('[data-tab="vLive"]');
+  await p.waitForSelector('#spkBar:not([hidden]) [data-act="spk-set"][data-name="講師"]');
+  await p.click('[data-act="spk-set"][data-name="講師"]');
+  await p.waitForSelector('[data-act="spk-set"][data-name="講師"].on');
+  // 取り込みで行を足して、その行に「講師」が付くか（ボタンを押したあとの時刻にする）
+  const t = new Date(Date.now() + 60000); const hhmmss = [t.getHours(), t.getMinutes(), t.getSeconds()].map((x) => String(x).padStart(2, '0')).join(':');
+  await p.click('[data-act="paste"]'); await p.fill('#pasteBase', hhmmss); await p.selectOption('#pasteOrder', 'auto'); await p.fill('#pasteText', '0:00\n話者のテストです'); await p.click('[data-act="paste-ok"]');
+  await p.waitForSelector('#tList .tline:has-text("話者のテストです") .spk:has-text("講師")');
+  // 数字キーで切り替え（2＝質問者）
+  await p.locator('#tList').click(); await p.keyboard.press('2');
+  await p.waitForSelector('[data-act="spk-set"][data-name="質問者"].on');
+  // 行の話者を付け直す
+  p.once('dialog', (d) => d.accept('司会'));
+  await p.locator('#tList .tline:has-text("話者のテストです") .spk').click();
+  await p.waitForSelector('#tList .tline:has-text("話者のテストです") .spk:has-text("司会")');
+  await p.click('[data-act="spk-set"][data-name=""]');
+});
+await step('マイクから音がまったく来ないと、確かめ方の知らせが出る', async () => {
+  const m = await ctx.newPage();
+  // マイクを、音の出ない入力にすりかえる
+  await m.addInitScript(() => { navigator.mediaDevices.getUserMedia = async () => { const ac = new AudioContext(); return ac.createMediaStreamDestination().stream; }; });
+  await m.goto(base + '?test=1');
+  await m.click('#newBtn').catch(() => m.click('#newBtn2'));
+  await m.waitForSelector('[data-act="start"]');
+  await m.click('[data-act="start"]');
+  await m.waitForSelector('#micQuiet:not([hidden])', { timeout: 20000 });
+  if (!(await m.textContent('#micQuietT')).includes('まったく')) throw new Error('知らせの文がちがう');
+  await m.click('[data-act="mic-help"]');
+  if (!(await m.isVisible('#micHelp'))) throw new Error('確かめ方が開かない');
+  await m.click('[data-act="end"]');
+  await m.close();
 });
 await step('アプリにする方法を案内できる', async () => {
   await p.click('#installBtn');
