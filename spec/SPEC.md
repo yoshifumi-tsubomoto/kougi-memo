@@ -75,12 +75,12 @@
 | 直したいこと | 場所 |
 |---|---|
 | 言葉・説明 | `index.html` か `app.js` を、画面に出ている言葉で探す |
-| メモの種類を足す | `app.js` の `TYPES`・`TAGS`、スマホは `phone.js` の `TYPES`、色は `style.css` |
+| メモの種類を足す | `app.js` の `TYPES`・`TAGS`、スマホは `phone.js` の `TYPES`、色は `style.css`。ほかに `app.js` の `receiveMemo`（受け付ける種類。忘れると、スマホから送ったものが「メモ」になる）、Alt キーの `/^[1-5]$/`、`buildPrompt` の「優先して反映」。`npm run check` は、この直し忘れを見つけない |
 | デザインを足す | `app.js` の `LOOKS` と、`style.css` の `[data-look="…"]` |
 | 要約の頼み方の文 | `app.js` の `buildPrompt` |
 | まとめの形（Markdown） | `app.js` の `toMarkdown` |
 | 印刷・PDF の形 | `app.js` の `printView` と、`style.css` |
-| 右の一覧・まとめの画面 | `app.js` の `renderFeed`・`renderSummary` |
+| 右の一覧・まとめの画面 | `app.js` の `renderFeed`・`renderSummary`。まとめの画面には、メモは件数だけが出る（本文が出るのは、テキスト保存・印刷・要約の文）|
 | 読める字幕の形を足す | `transcript.js` の `parseTranscript` |
 | AI のモデルの名前 | `seisho.js` の先頭 |
 
