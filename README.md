@@ -90,6 +90,10 @@ GitHub（アプリのプログラムを配るだけ）
 - **どなたでも**：[要望・不具合の連絡フォーム](https://docs.google.com/forms/d/e/1FAIpQLSd9N9QK0rY9jTGNF2HcpDyVbXDLzyhA-qtZ2tM7VUrqhZBQEg/viewform?usp=pp_url&entry.1742015823=%E3%82%A2%E3%83%97%E3%83%AA%E3%81%AE%E8%A6%81%E6%9C%9B%E3%83%BB%E4%B8%8D%E5%85%B7%E5%90%88&entry.781158365=%E8%AC%9B%E7%BE%A9%E3%83%A1%E3%83%A2)（Google フォーム。アカウントはいりません。作者だけが読みます）
 - **GitHub をお使いの方**：[Issues](https://github.com/yoshifumi-tsubomoto/kougi-memo/issues)
 
+## 自分に合わせて直す
+
+このアプリは、仕様書とソースコードを Claude（AI）に渡して、したいことを日本語で頼むと、直して使えます。手順は [guide/09-kaizou.md](guide/09-kaizou.md)、仕様書は [spec/SPEC.md](spec/SPEC.md) にあります。
+
 ## ライセンス
 
 [Apache License 2.0](LICENSE)。改変したものを配るときは、[NOTICE](NOTICE) を残してください。
